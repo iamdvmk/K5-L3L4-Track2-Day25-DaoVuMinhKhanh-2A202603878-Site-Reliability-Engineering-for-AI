@@ -19,8 +19,8 @@ import time
 # --------------------------------------------------------------------------
 CONFIG = {
     "primary_model": "main-large",
-    "fallback_model": None,          # e.g. "fallback-small"; None = no fallback
-    "max_attempts": 1,               # total tries per model (1 = no retry)
+    "fallback_model": "fallback-small",          # e.g. "fallback-small"; None = no fallback
+    "max_attempts": 3,               # total tries per model (1 = no retry)
     "request_timeout_s": 10.0,       # per provider call
     "max_inflight": 1000,            # gateway concurrency cap (C)
     "tenant_rate_per_s": 1000.0,     # token-bucket refill per tenant, requests/s (C)
@@ -33,39 +33,82 @@ CONFIG = {
 # --------------------------------------------------------------------------
 # B1 · Retry with backoff
 # --------------------------------------------------------------------------
+# -----------------------------------------------------------------------
+BACKOFF_BASE_S = 0.083   # độ trễ khởi điểm (giây)
+BACKOFF_CAP_S = 0.33   # trần mỗi lần chờ (giây): tổng chờ qua mọi retry phải giữ TTFT < 800 ms
+RETRYABLE_STATUSES = frozenset({429, 503, 504})  # mã lỗi tạm thời, chọn trong {429, 503, 504}
+
 def backoff_delay(attempt: int, retry_after_s: float | None, rng: random.Random) -> float:
     """Seconds to wait before retry number `attempt` (1 = first retry).
 
-    `retry_after_s` is the provider's `retry-after` header when it sent a 429,
-    else None. TODO: exponential backoff with full jitter, honour retry-after,
-    and cap the delay so a retry never blows the TTFT SLO on its own.
+    Exponential backoff with full jitter (AWS): U(0, min(cap, base * 2^attempt)),
+    using the gateway's seeded rng so runs stay reproducible. When the provider
+    sent `retry-after` (429), never retry sooner than it asks: retrying earlier
+    hits the same empty bucket and only adds load.
     """
-    return 0.0
+    if BACKOFF_BASE_S is None or BACKOFF_CAP_S is None:
+        raise ValueError("Chưa chọn BACKOFF_BASE_S / BACKOFF_CAP_S trong policy.py")
+    jitter = rng.uniform(0.0, min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** attempt))
+    if retry_after_s is not None:
+        return max(retry_after_s, jitter)
+    return jitter
 
 
 def is_retryable(status: int) -> bool:
-    """Which provider statuses are worth retrying? TODO: decide and justify."""
-    return False
+    """Retry only transient failures. Permanent ones (400 bad request,
+    401 bad key) fail the same way every time, so a retry is pure extra load."""
+    return status in RETRYABLE_STATUSES
 
 
 # --------------------------------------------------------------------------
 # B2 · Circuit breaker (one instance per model)
 # --------------------------------------------------------------------------
 class CircuitBreaker:
-    """TODO: closed -> open after N consecutive failures -> half-open after
-    `reset_s` (let one probe through) -> closed on success / open on failure.
-    The starter never opens, so every request keeps hammering a dead model."""
+    """closed -> open after `failure_threshold` consecutive failures ->
+    half-open once `reset_s` has passed (exactly one probe goes through) ->
+    closed if the probe succeeds, open again if it fails.
+
+    Gateway contract (vlab/gateway.py): allow() is called once per model per
+    request; record() is called after every attempt, retries included.
+    """
 
     def __init__(self, failure_threshold: int, reset_s: float):
         self.failure_threshold = failure_threshold
         self.reset_s = reset_s
         self.state = "closed"
+        self.failures = 0             # consecutive failures
+        self.opened_at = 0.0
+        self.probe_inflight = False   # half-open: is the single probe out?
+        self.lock = threading.Lock()  # gateway is multi-threaded
 
     def allow(self) -> bool:
-        return True
+        with self.lock:
+            if self.state == "closed":
+                return True
+            if self.state == "open":
+                if now() - self.opened_at >= self.reset_s:
+                    self.state = "half_open"
+                    self.probe_inflight = True
+                    return True       # this request is the probe
+                return False          # fail fast -> gateway goes to fallback
+            # half_open: only one probe at a time
+            if self.probe_inflight:
+                return False
+            self.probe_inflight = True
+            return True
 
     def record(self, success: bool) -> None:
-        pass
+        with self.lock:
+            if success:
+                self.state = "closed"
+                self.failures = 0
+                self.probe_inflight = False
+                return
+            self.failures += 1
+            if self.state == "half_open" or self.failures >= self.failure_threshold:
+                self.state = "open"   # a failed probe re-opens immediately
+                self.opened_at = now()
+                self.probe_inflight = False
 
 
 # --------------------------------------------------------------------------

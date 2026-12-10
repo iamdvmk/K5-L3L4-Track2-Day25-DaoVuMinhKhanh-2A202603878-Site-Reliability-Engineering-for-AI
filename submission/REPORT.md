@@ -24,16 +24,37 @@ Ta có 1% * 30 * 24 * 60 = 432. Nếu mỗi phút có 300 req thì trong 30 ngà
 
 ## Phần B: Resilience dưới chaos
 
-**B1.** Bảng trước/sau theo từng hook:
+**B1.** Bảng trước/sau theo từng hook (success / p95 TTFT ms / amplification; mỗi dòng là một lượt `lab.py chaos --out` riêng):
 
 | Thay đổi | errors: success / p95 / amp | outage: success / p95 / amp | ratelimit: success / p95 / amp |
 |---|---|---|---|
-| starter (`results/before/chaos.json`) | _(điền)_ | _(điền)_ | _(điền)_ |
-| _(điền)_ | _(điền)_ | _(điền)_ | _(điền)_ |
+| starter (`results/before/chaos.json`) | 0.7681 / 165.2 / 1.0 | 0.0 / – / 1.0 | 0.8519 / 212.2 / 1.0 |
+| + retry 503/504, k=3, full jitter base 0,083 s cap 0,33 s (`results/b1-retry/`) | 1.0 / 422.8 / 1.29 | 0.0 / – / 3.0 | 0.8519 / 208.8 / 1.0 |
+| + fallback `fallback-small`, breaker tắt (`results/b2-fallback/`) | 1.0 / 311.4 / 1.29 | 1.0 / 560.7 / 4.0 | 0.8519 / 172.1 / 1.173 |
+| + circuit breaker N=5, reset 2 s (`results/b3-breaker/`) | 1.0 / 426.5 / 1.29 | 1.0 / 363.2 / 1.304 | 0.8519 / 179.1 / 1.111 |
+| + retry 429 theo `retry-after` (`results/b4-retry429/`) | 1.0 / 374.2 / 1.29 | 1.0 / 357.1 / 1.304 | 0.9136 / 1134.9 / 1.444 |
+| bản nộp (`results/chaos.json`) | 1.0 / 391.7 / 1.29 | 1.0 / 354.6 / 1.304 | 0.9259 / 2180.7 / 1.469 |
 
-**B2.** Status được retry và lý do: _(điền)_
+Chọn base và cap: ngân sách chờ = 800 − p99 baseline 296,2 ms ≈ 500 ms. Với k = 3 có hai lần retry, tổng chờ tối đa 0,166 + 0,33 = 0,496 s.
+Retry ở errors: lý thuyết 1 − 0,2³ = 99,2% success, số lần gọi kỳ vọng 1,24. Đo được 1,0 và 1,29, khớp.
+Retry ở outage: amplification lên 3,0 mà success vẫn 0. Retry không cứu được sự cố kéo dài.
+Fallback: cứu success lên 1,0 nhưng amplification thành 4,0, vượt ngưỡng 1,6.
+Breaker: đưa amplification về 1,304 và p95 từ 560,7 xuống 363,2 ms. errors.fallback_share = 0 chứng tỏ breaker không mở oan, vì xác suất 5 lỗi liên tiếp là 0,2⁵ ≈ 0,03%.
+Lưu ý đo lường: p95 của errors dao động 311–440 ms giữa các lần chạy dù code giống nhau, nên chênh lệch dưới khoảng 100 ms không được coi là tác dụng của thay đổi.
 
-**B3.** Đánh đổi `retry-after` với TTFT ở `ratelimit`: _(điền)_
+**B2.** Status được retry và lý do: 
+- Retry: 503 (provider quá tải hoặc lỗi tạm thời), 504 (timeout hoặc mất kết nối), 429 (hết quota, có retry-after). 
+Đặc điểm chung là gửi lại sau một lúc là có thể thành công.
+- Không retry: 400 (request sai, gửi lại y nguyên vẫn sai), 401 (sai key). Đây là lỗi vĩnh viễn.
+Tác hại nếu retry 4xx là nhân tải lên k lần mà không bao giờ thành công, làm TTFT dài thêm do chờ backoff, và có thể làm breaker mở oan do gateway gọi record(status == 200) nên mọi lỗi đều bị đếm, khiến lỗi phía client làm hỏng đường đi của mọi tenant.
+Bằng chứng có sẵn: dòng outage ở b1-retry. Lỗi không tạm thời mà vẫn retry thì tải tăng gấp 3 và success vẫn 0.
+
+**B3.** Đánh đổi `retry-after` với TTFT ở `ratelimit`:
+Số so sánh: b3-breaker so với b4-retry429: success 0,8519 lên 0,9136, good 0,8519 xuống 0,8272, p95 179,1 lên 1134,9 ms, amplification 1,111 lên 1,444.
+TTFT vọt lên: retry-after ≥ 1 s và code lấy max(retry_after, jitter). Khoảng 15% request bị 429 (12 trên 81 request bị 429 trong `results/b3-breaker/chaos.json`), lớn hơn 5%, nên p95 rơi vào nhóm phải chờ. Request retry hai lần chờ ≥ 2 s, vì thế p95 của bản nộp lên tới 2180,7 ms. Đuôi trễ tính bằng bội số của giây.
+Good giảm: request được retry tiêu token ITPM của cùng một key, đẩy request mới đến vào 429. Retry đã gây hại cho cả request khác, số request thành công ngay lần đầu giảm từ 68 xuống 67
+Lí do không retry sớm hơn retry-after là vì bucket chưa nạp lại thì gửi sớm vẫn bị 429 và chỉ thêm tải. Fallback cũng không cứu được vì ITPM tính theo key, dùng chung cho mọi model. Bằng chứng: fallback_share chỉ 0,029 ở b2-fallback.
+Lựa chọn giữ retry 429, vì với CSKH một câu trả lời đến sau 1–2 giây vẫn tốt hơn một thông báo lỗi, đồng thời thừa nhận cái giá phải trả: vi phạm SLO latency trong lúc bị rate limit, và cả hai bản đều không đạt 99% availability. Cách sửa gốc rễ là 429 là tín hiệu thiếu quota, nên retry chỉ là chữa triệu chứng. Hướng đúng là tăng ITPM, giới hạn theo token ngay tại gateway (phần C), hoặc chỉ retry khi retry_after nằm trong ngân sách TTFT còn lại.
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
