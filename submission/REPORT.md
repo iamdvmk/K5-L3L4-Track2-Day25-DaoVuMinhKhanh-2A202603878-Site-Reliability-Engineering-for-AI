@@ -86,11 +86,37 @@ Vì sao từ chối sớm tốt hơn: request vượt capacity đằng nào cũn
 
 ## Phần D: Capacity, đầu gối, Little's law
 
-**D1.** Đầu gối trước và sau, goodput theo offered: _(điền)_
+**D1.** Đầu gối trước và sau, goodput theo offered: 
+| offered (req/s) | trước `results/d0-before/ramp.csv`: goodput / p95 / good | sau `results/ramp.csv`: goodput / p95 / good |
+|---|---|---|
+| 4 | 3.5 / 165.2 / 1.0 | 3.5 / 169.7 / 1.0 |
+| 8 | 6.33 / 222.2 / 1.0 | 6.33 / 237.2 / 1.0 |
+| 12 | 11.83 / 398.9 / 1.0 | 11.83 / 409.5 / 1.0 |
+| 16 | 15.33 / 889.9 / 0.8762 | 16.17 / 572.1 / 0.9238 |
+| 20 | 6.17 / 1713.6 / 0.319 | 16.17 / 602.3 / 0.8362 |
+| 24 | 6.5 / 3324.2 / 0.269 | 16.17 / 688.6 / 0.669 |
+| 28 | 3.0 / 5313.0 / 0.1017 | 16.67 / 698.0 / 0.565 |
+Đầu gối trước và sau: (điền từ ramp_meta.json). max_goodput_rps trước là 15,33, sau là 16,67.
+Trước khi sửa: goodput sụp từ 15,33 xuống 3,0 (khoảng 20% đỉnh), p95 lên 5,3 s. Tải open-loop vẫn đổ vào nên hàng đợi phình.
+Sau khi sửa: goodput đi ngang khoảng 16,2–16,7, p95 < 700 ms. Ở bậc 28 đạt 100% max_goodput_rps.
+Policy không dời được đầu gối, vì đầu gối do số slot của provider quyết định. Policy chỉ biến sụp đổ thành đi ngang.
 
-**D2.** Kiểm Little's law: _(điền)_
+**D2.** Kiểm Little's law:
+Lý thuyết: W = 0,12 + 31 × 0,008 = 0,368 s (MODELS trong vlab/provider.py), nên thông lượng tối đa = 6 / 0,368 ≈ 16,3 req/s, khớp mức đi ngang 16,2–16,7.
+Kiểm L = λ·W:
+12 req/s: L ≈ 4,4 < 6 slot, chưa có hàng đợi.
+16 req/s: L ≈ 5,9 ≈ 6, hàng đợi bắt đầu, good_rate lần đầu dưới 0,99.
 
-**D3.** Số replica cho 60 req/s và giả định: _(điền)_
+Đầu gối lý thuyết khớp với đo đạc.
+
+Vì sao C1 tính ra 14,7: con số đó dùng TTFT đo ở gateway, đã gồm overhead của gateway và Windows. Overhead này làm TTFT đo được cao hơn nhưng không chiếm slot của provider.
+Vì sao 16,67 nhỉnh hơn 16,3: do jitter TTFT, và goodput tính theo số request đến trong cửa sổ 6 giây.
+
+**D3.** Số replica cho 60 req/s và giả định: 
+Provider: chạy ở 75% capacity để chừa biên cho đợt dồn: 60 / (16,3 × 0,75) ≈ 4,9, làm tròn lên 5, cộng 1 dự phòng (N+1), tổng 6 replica.
+Gateway: không giữ trạng thái, ≥ 3 replica để sẵn sàng. Điều kiện: bucket chuyển sang Redis, và max_inflight chia theo số replica (liên hệ C3).
+Giả định quota: 60 req/s chia 3 tenant, mỗi key 20 req/s × 72 input token × 60 = 86 400 token/phút, vượt ITPM_PER_KEY = 60 000. Cần tăng quota hoặc dùng thêm key, nếu không thì thêm replica cũng vẫn bị 429.
+Các giả định khác: tải chia đều cho 3 tenant, mỗi request khoảng 32 output token, toàn bộ dùng main-large, không có sự cố.
 
 ## Phần E: Cảnh báo, runbook, postmortem
 
