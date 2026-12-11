@@ -7,8 +7,8 @@ Mọi số liệu dẫn kèm đường dẫn tệp trong `results/`.
 ## Phần A: SLI, SLO và baseline
 
 **A1.** SLI đã chọn và lý do tách TTFT/TPOT: 
-SLI availability: [định nghĩa: tỉ lệ request status 200 / tổng request]. Baseline đo được: 137/137 = 1,0.
-SLI latency: [định nghĩa: tỉ lệ request thành công có TTFT ≤ 800ms , đo ở gateway từ lúc nhận request đến token đầu tiên] Baseline đo được: good_rate = 1,0, p95 TTFT = 200,5 ms.
+SLI availability: định nghĩa: tỉ lệ request status 200 / tổng request. Baseline đo được: 137/137 = 1,0.
+SLI latency: định nghĩa: tỉ lệ request thành công có TTFT ≤ 800ms , đo ở gateway từ lúc nhận request đến token đầu tiên]Baseline đo được: good_rate = 1,0, p95 TTFT = 200,5 ms.
 SLO (submission/slo.json): p95 TTFT ≤ 800 ms; availability ≥ 99% trong 30 ngày.
 TPOT p50/p95 = 8,54/8,62 ms (gần như không đổi), trong khi TTFT p50 → p99 = 135,7 → 285,4 ms (gấp 2,1 lần), theo results/baseline.json. Số này cho thấy độ biến động nằm ở TTFT.
 TTFT phụ thuộc hàng đợi slot và retry/backoff, tức phần gateway điều khiển được. TPOT phụ thuộc model (8 ms/token ở main-large, 4 ms ở fallback-small) và số token. Nếu gộp thành một con số latency thì request dài sẽ trông như chậm dù token đầu tiên đến rất nhanh.
@@ -59,12 +59,11 @@ Lựa chọn giữ retry 429, vì với CSKH một câu trả lời đến sau 1
 ## Phần C: Công bằng giữa tenant và load shedding
 
 **C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`:
-- Capacity: W = TTFT p50 136,1 + 31 × TPOT 8,72 ≈ 0,400 s, lấy từ baseline máy đo (commit 6d5d040, results/baseline.json). Capacity = 6 slot / 0,4 ≈ 15,0 req/s, khớp mức "~15 req/s" lab in ra.
+- Capacity: W = TTFT p50 135,7 + 31 × 8,54 ≈ 0,400 s. Capacity = 6 slot / 0,4 ≈ 15,0 req/s, khớp mức "~15 req/s" lab in ra.
 - Rate = 9: bị kẹp giữa ba ràng buộc: chaos: shop gửi 8 req/s, nên cần rate ≥ 8; fairness: 5 + rate ≤ 15,0, nên rate ≤ 10; ramp: 3 × 9 = 27 ≥ capacity, nên bucket không làm mất goodput, phần thừa do shedding xử lý.
-- Burst = 15 ≈ 0,8 giây tải: hấp thụ đợt dồn Poisson (độ lệch chuẩn ≈ √8 ≈ 2,8 request/s) đồng thời backlog ban đầu khi noisy xả hết burst ≈ 15 / 16,3 ≈ 0,9 s, vẫn trong ngân sách chờ khoảng 0,5 s.
+- Burst = 15 ≈ 1.7 giây tải: hấp thụ đợt dồn Poisson (độ lệch chuẩn ≈ √8 ≈ 2,8 request/s) đồng thời backlog ban đầu khi noisy xả hết burst ≈ 15 / 16,3 ≈ 0,9 s. với 9 / 7, chính bucket của gateway chặn shop ở baseline
 Burst phải ≥ 1, nếu không bucket không bao giờ tích đủ 1 token và chặn toàn bộ request.
 max_inflight = 6 + 15,0 × 0,51 s ≈ 13 (định luật Little).
-- Đánh đổi: trong `results/chaos.json` (ratelimit), có 2 trên 81 request shop bị tenant_rate_limit vì 8 req/s sát rate 9. Vì mọi tenant dùng chung một rate, muốn shop không bị chặn thì noisy cũng được nhận thêm.
 
 **C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau:
 | Lượt | shop good / success / p95 TTFT | noisy good / success / p95 TTFT | noisy status |
@@ -99,7 +98,7 @@ Vì sao từ chối sớm tốt hơn: request vượt capacity đằng nào cũn
 | 24 | 6.5 / 3324.2 / 0.269 | 16.33 / 676.8 / 0.6759 |
 | 28 | 3.0 / 5313.0 / 0.1017 | 16.67 / 702.7 / 0.565 |
 16 req/s ở cả hai bản (results/d0-before/ramp_meta.json, results/ramp_meta.json)
-Đầu gối trước và sau: (điền từ ramp_meta.json). max_goodput_rps trước là 15,33, sau là 16,67.
+Đầu gối trước và sau max_goodput_rps trước là 15,33, sau là 16,67.
 Trước khi sửa: goodput sụp từ 15,33 xuống 3,0 (khoảng 20% đỉnh), p95 lên 5,3 s. Tải open-loop vẫn đổ vào nên hàng đợi phình.
 Sau khi sửa: goodput đi ngang khoảng 16,2–16,7, p95 ≤ 703 ms. Ở bậc 28 đạt 100% max_goodput_rps.
 Policy không dời được đầu gối, vì đầu gối do số slot của provider quyết định. Policy chỉ biến sụp đổ thành đi ngang.
@@ -149,6 +148,7 @@ Escalate: sau 15 phút burn không giảm, hoặc khi đã tiêu > 5% budget, g�
 Đóng: khi cửa sổ 5 phút dưới ngưỡng ổn định, ghi lại budget đã tiêu, mở postmortem nếu ≥ 2% budget.
 
 **E3.** Postmortem sự cố `fast_burn` (≤ 1 trang):
+Owner: SRE on-call lead · hạn: 2 tuần
 Tóm tắt: ngày 6 (phút 7800 tính từ đầu chu kỳ), 10:00–11:00, 25% request lỗi.
 Tác động: tiêu 4,66% budget 30 ngày (results/alerts.json). Ước tính khoảng 300 req/phút × 60 × 25% ≈ 4500 request lỗi, vì sự cố xảy ra trong khung giờ lưu lượng ngày.
 Timeline:
@@ -169,7 +169,6 @@ thêm rule phát hiện nhanh hơn cho burn rất cao;
 dashboard theo reason/model;
 kiểm thử chaos định kỳ với fallback;
 thêm alert khi provider trả 503 tăng đột biến.
-Văn phong không đổ lỗi: nói về hệ thống và quy trình, không nói về người.
 
 ## Ghi chú dùng AI
 
