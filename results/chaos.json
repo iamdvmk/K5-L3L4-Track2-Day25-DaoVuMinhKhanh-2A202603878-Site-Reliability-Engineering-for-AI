@@ -9,13 +9,13 @@
       "success_rate": 1.0,
       "good_rate": 1.0,
       "ttft_ms": {
-        "p50": 146.4,
-        "p95": 391.7,
-        "p99": 493.2
+        "p50": 149.4,
+        "p95": 401.3,
+        "p99": 496.9
       },
       "tpot_ms": {
         "p50": 8.61,
-        "p95": 8.68
+        "p95": 8.7
       },
       "status_codes": {
         "200": 69
@@ -31,13 +31,13 @@
       "success_rate": 1.0,
       "good_rate": 1.0,
       "ttft_ms": {
-        "p50": 65.8,
-        "p95": 354.6,
-        "p99": 420.0
+        "p50": 61.4,
+        "p95": 346.7,
+        "p99": 394.3
       },
       "tpot_ms": {
-        "p50": 4.6,
-        "p95": 4.7
+        "p50": 4.61,
+        "p95": 4.74
       },
       "status_codes": {
         "200": 69
@@ -50,34 +50,34 @@
     },
     "ratelimit": {
       "requests": 81,
-      "success_rate": 0.9259,
-      "good_rate": 0.8272,
+      "success_rate": 0.9506,
+      "good_rate": 0.8025,
       "ttft_ms": {
-        "p50": 137.5,
-        "p95": 2180.7,
-        "p99": 4147.1
+        "p50": 141.7,
+        "p95": 2163.4,
+        "p99": 4162.4
       },
       "tpot_ms": {
-        "p50": 8.61,
-        "p95": 8.7
+        "p50": 8.63,
+        "p95": 9.24
       },
       "status_codes": {
-        "200": 75,
-        "429": 6
+        "200": 77,
+        "429": 4
       },
-      "fallback_share": 0.04,
-      "mean_attempts": 1.469,
-      "provider_calls": 119,
-      "amplification": 1.469,
+      "fallback_share": 0.026,
+      "mean_attempts": 1.358,
+      "provider_calls": 110,
+      "amplification": 1.358,
       "description": "provider ITPM cut to 15k per key (429 + retry-after)"
     }
   },
   "meta": {
     "scenario": "chaos",
     "seed": 25,
-    "policy_sha256": "a03844ca55b859c424702ca22b23c701eacbe75d0450410ff8a1e47131116bcf",
+    "policy_sha256": "3cf4b203fcccc47d2e811fd1aa1eafa31d7093cd78ee2feb1d1aa19dd32d48de",
     "python": "3.13.17",
     "machine": "AMD64",
-    "finished_at": "2026-12-10T21:24:25+0700"
+    "finished_at": "2026-12-11T21:52:16+0700"
   }
 }

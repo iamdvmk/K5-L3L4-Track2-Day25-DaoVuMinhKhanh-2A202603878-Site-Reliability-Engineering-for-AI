@@ -33,7 +33,7 @@ Ta có 1% * 30 * 24 * 60 = 432. Nếu mỗi phút có 300 req thì trong 30 ngà
 | + fallback `fallback-small`, breaker tắt (`results/b2-fallback/`) | 1.0 / 311.4 / 1.29 | 1.0 / 560.7 / 4.0 | 0.8519 / 172.1 / 1.173 |
 | + circuit breaker N=5, reset 2 s (`results/b3-breaker/`) | 1.0 / 426.5 / 1.29 | 1.0 / 363.2 / 1.304 | 0.8519 / 179.1 / 1.111 |
 | + retry 429 theo `retry-after` (`results/b4-retry429/`) | 1.0 / 374.2 / 1.29 | 1.0 / 357.1 / 1.304 | 0.9136 / 1134.9 / 1.444 |
-| bản nộp (`results/chaos.json`) | 1.0 / 391.7 / 1.29 | 1.0 / 354.6 / 1.304 | 0.9259 / 2180.7 / 1.469 |
+| bản nộp (`results/chaos.json`) | 1.0 / 391.7 / 1.29 | 1.0 / 354.6 / 1.304 | 0,9506 / 2163,4 / 1,358 |
 
 Chọn base và cap: ngân sách chờ = 800 − p99 baseline 296,2 ms ≈ 500 ms. Với k = 3 có hai lần retry, tổng chờ tối đa 0,166 + 0,33 = 0,496 s.
 Retry ở errors: lý thuyết 1 − 0,2³ = 99,2% success, số lần gọi kỳ vọng 1,24. Đo được 1,0 và 1,29, khớp.
@@ -58,11 +58,31 @@ Lựa chọn giữ retry 429, vì với CSKH một câu trả lời đến sau 1
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
-**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`: _(điền)_
+**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`:
+- Capacity: W = TTFT p50 136,1 + 31 × TPOT 8,72 ≈ 0,41 s, lấy từ baseline máy đo (commit 6d5d040, results/baseline.json). Capacity = 6 slot / 0,41 ≈ 14,7 req/s, khớp mức "~15 req/s" lab in ra.
+- Rate = 9: bị kẹp giữa ba ràng buộc: chaos: shop gửi 8 req/s, nên cần rate ≥ 8; fairness: 5 + rate ≤ 14,7, nên rate ≤ 9,7; ramp: 3 × 9 = 27 ≥ capacity, nên bucket không làm mất goodput, phần thừa do shedding xử lý.
+- Burst = 7 ≈ 0,8 giây tải: hấp thụ đợt dồn Poisson (độ lệch chuẩn ≈ √8 ≈ 2,8 request/s) đồng thời backlog ban đầu khi noisy xả hết burst ≈ 7 / 14,7 ≈ 0,48 s, vẫn trong ngân sách chờ khoảng 0,5 s.
+Burst phải ≥ 1, nếu không bucket không bao giờ tích đủ 1 token và chặn toàn bộ request.
+max_inflight = 13 = 6 slot + 14,7 × 0,5 s (định luật Little).
+- Đánh đổi: trong `results/chaos.json` (ratelimit), có 2 trên 81 request shop bị tenant_rate_limit vì 8 req/s sát rate 9. Vì mọi tenant dùng chung một rate, muốn shop không bị chặn thì noisy cũng được nhận thêm.
 
-**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau: _(điền)_
+**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau:
+| Lượt | shop good / success / p95 TTFT | noisy good / success / p95 TTFT | noisy status |
+|---|---|---|---|
+| không bucket, không shed (`results/c0-before/fairness.json`) | 0.1111 / 0.9722 / 9947.9 | 0.0557 / 0.9934 / 11271.8 | 200: 303, 429: 1, 503: 1 |
+| + bucket 9 req/s, burst 7 (`results/c1-bucket/fairness.json`) | 1.0 / 1.0 / 407.5 | 0.3148 / 0.3148 / 459.0 | 200: 96, 429: 209 |
+| + shed `max_inflight` 13 (`results/c2-shed/fairness.json`) | 0.9722 / 0.9722 / 369.6 | 0.3148 / 0.3148 / 454.3 | 200: 96, 429: 209 |
+- Trước: shop success 0,97 nhưng p95 khoảng 9,9 s, good chỉ 0,11. Tải 35 req/s gấp khoảng 2,4 lần capacity, hàng đợi phình liên tục, shop xếp sau khoảng 300 request của noisy.
+- Bucket: noisy bị trả 429 ngay, tổng tải còn khoảng 14 req/s, dưới capacity. shop good từ 0,11 lên 1,0, p95 giảm khoảng 24 lần. Noisy cũng tốt lên (good từ 0,056 lên 0,315).
+Vì sao từ chối sớm tốt hơn: request vượt capacity đằng nào cũng trễ SLO mà còn kéo request khác trễ theo. Từ chối ngay gần như không tốn tài nguyên, và báo cho client biết để backoff.
+- Shedding: ở fairness, shedding chỉ shed thêm 1 request của shop (good từ 1,0 xuống 0,9722), vì bucket đã đủ. Vẫn giữ vì shedding bảo vệ provider khi mọi tenant đều trong quota nhưng tổng tải vượt capacity (ramp, CP4).
 
-**C3.** Token bucket khi có nhiều replica và bản production: _(điền)_
+
+**C3.** Token bucket khi có nhiều replica và bản production:
+- Nhiều replica: bucket trong bộ nhớ nhân lên theo số replica. Với 3 replica, mỗi tenant được 3 × 9 = 27 req/s, vượt capacity khoảng 14,7. max_inflight cũng chỉ thấy tải của riêng một replica.
+- Redis + Lua: đặt bucket chung trên Redis. Phép "nạp lại + trừ token" chạy trong một script Lua để nguyên tử, tránh hai replica cùng lấy một token.
+- Giới hạn theo token: provider tính quota bằng ITPM. Gateway nên trừ trước số token đầu vào cộng max_tokens, rồi hoàn lại phần chưa dùng. 429 ở ratelimit (phần B) chính là hậu quả của việc gateway giới hạn theo request.
+- Breaker bỏ qua 429: có 1 request breaker_open trong results/chaos-ratelimit.requests.jsonl, vì 429 bị đếm là model hỏng. Bản production nên chỉ đếm 5xx và timeout.
 
 ## Phần D: Capacity, đầu gối, Little's law
 
